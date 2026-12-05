@@ -1058,9 +1058,10 @@ export function ProviderInstanceCard({
           : (readConfigString(instance.config, "agentId") ?? undefined)
       }
       acpRegistryIconUrl={
-        readConfigString(instance.config, "source") === "local"
+        instance.iconUrl ??
+        (readConfigString(instance.config, "source") === "local"
           ? undefined
-          : (readConfigString(instance.config, "registryIconUrl") ?? undefined)
+          : (readConfigString(instance.config, "registryIconUrl") ?? undefined))
       }
       showBadge={Boolean(accentColor)}
       className="size-5"

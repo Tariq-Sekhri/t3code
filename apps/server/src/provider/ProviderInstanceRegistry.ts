@@ -75,6 +75,7 @@ const entryEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boole
 const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
+  iconUrl: _iconUrl,
   usageAccess: _usageAccess,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
@@ -100,6 +101,8 @@ const withLivePresentation = (
       if (stamped) next[key] = stamped;
       else delete next[key];
     }
+    // The user's icon replaces whatever the driver reports; without one the driver's stays.
+    if (current.iconUrl) next.iconUrl = current.iconUrl;
     return next;
   };
   const { snapshot, snapshotForCwd } = instance;

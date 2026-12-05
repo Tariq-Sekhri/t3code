@@ -124,6 +124,28 @@ describe("isProviderInstancePickerReady", () => {
   });
 });
 
+describe("deriveProviderInstanceEntries icon", () => {
+  const opencode = ProviderDriverKind.make("opencode");
+
+  it("uses an instance's embedded icon in place of the driver logo", () => {
+    const iconUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const [entry] = deriveProviderInstanceEntries([
+      { ...provider({ provider: opencode, instanceId: "opencode_dylan" }), iconUrl },
+    ]);
+    expect(entry?.acpRegistryIconUrl).toBe(iconUrl);
+  });
+
+  it("ignores a remote icon on a driver that draws its own logo", () => {
+    const [entry] = deriveProviderInstanceEntries([
+      {
+        ...provider({ provider: opencode, instanceId: "opencode_dylan" }),
+        iconUrl: "https://example.com/icon.png",
+      },
+    ]);
+    expect(entry?.acpRegistryIconUrl).toBeUndefined();
+  });
+});
+
 describe("applyProviderInstanceSettings", () => {
   it("uses settings when a streamed snapshot still reports a disabled default as enabled", () => {
     const entries = deriveProviderInstanceEntries([

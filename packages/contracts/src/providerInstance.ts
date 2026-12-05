@@ -75,11 +75,23 @@ export type ResolvedProviderInstanceEnvironment = ReadonlyArray<
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+const PROVIDER_INSTANCE_ICON_URL_MAX_CHARS = 65_536;
+const PROVIDER_INSTANCE_ICON_URL_PATTERN =
+  /^data:image\/(?:png|webp|jpeg|gif|svg\+xml);base64,[A-Za-z0-9+/]+=*$/;
+
+/** A user-chosen icon, embedded so the app never fetches a remote image for it. */
+export const ProviderInstanceIconUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROVIDER_INSTANCE_ICON_URL_MAX_CHARS),
+  Schema.isPattern(PROVIDER_INSTANCE_ICON_URL_PATTERN),
+);
+export const isProviderInstanceIconUrl = Schema.is(ProviderInstanceIconUrl);
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
+  iconUrl: Schema.optional(ProviderInstanceIconUrl),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
