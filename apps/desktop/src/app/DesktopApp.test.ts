@@ -33,6 +33,7 @@ import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
+import * as DesktopCustomFrontend from "./DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLegacyLocalStorage from "./DesktopLegacyLocalStorage.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
@@ -208,6 +209,10 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
     return yield* runApp.pipe(
       Effect.provide(
         Layer.mergeAll(
+          Layer.mock(DesktopCustomFrontend.DesktopCustomFrontend, {
+            current: () => undefined,
+            start: Effect.void,
+          }),
           Layer.mock(BrowserImport.BrowserImport, {}),
           Layer.mock(DesktopAssets.DesktopAssets, {}),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
