@@ -60,6 +60,7 @@ import {
   brandProviderInstanceEntries,
   deriveProviderInstanceEntries,
   hasInstanceBadge,
+  providerSnapshotIconUrl,
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
@@ -344,10 +345,10 @@ export function EnvironmentSubagentAvatar({
   const anyInstanceBadge = useAtomValue(providersAtom, (providers) =>
     hasInstanceBadge(entries(providers)),
   );
-  const iconUrl = useAtomValue(
-    providersAtom,
-    (providers) =>
-      providers?.find((provider) => provider.instanceId === providerInstanceId)?.iconUrl,
+  const iconUrl = useAtomValue(providersAtom, (providers) =>
+    providerSnapshotIconUrl(
+      providers?.find((provider) => provider.instanceId === providerInstanceId),
+    ),
   );
   return (
     <SubagentAvatar

@@ -29,7 +29,11 @@ import { ThreadHoverCard } from "../ThreadHoverCard";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
-import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
+import {
+  deriveProviderInstanceEntries,
+  providerSnapshotIconUrl,
+  shouldShowInstanceBadge,
+} from "../../providerInstances";
 
 export function SubagentTooltipContent(props: {
   title: string;
@@ -139,7 +143,7 @@ export function SubagentTooltipContent(props: {
             driverKind={driver}
             displayName={entry?.displayName ?? props.provider?.displayName ?? driver}
             accentColor={entry?.accentColor}
-            acpRegistryIconUrl={props.provider?.iconUrl}
+            acpRegistryIconUrl={providerSnapshotIconUrl(props.provider)}
             showBadge={showInstanceBadge && entry?.accentColor !== undefined}
             badgeContent="none"
             badgeClassName="h-2 min-w-2 px-0"

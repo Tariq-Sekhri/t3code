@@ -348,6 +348,8 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
           active: Duration.millis(message.activeIntervalMs),
           idle: Duration.millis(message.idleIntervalMs),
         }).pipe(Effect.andThen(Queue.offer(sampleTriggers, undefined)), Effect.asVoid);
+      case "sampleHostPower":
+        return Queue.offer(sampleTriggers, undefined).pipe(Effect.asVoid);
       case "requestDesktopUpdate":
         return Queue.offer(updateRequestQueue, message).pipe(Effect.asVoid);
       case "commitDesktopUpdate":

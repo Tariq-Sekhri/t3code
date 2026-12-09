@@ -86,6 +86,17 @@ export function isProviderInstancePickerVisible(entry: ProviderInstanceEntry): b
   return entry.enabled;
 }
 
+export function providerSnapshotIconUrl(
+  snapshot: Pick<ServerProvider, "driver" | "iconUrl" | "customIconUrl"> | null | undefined,
+): string | undefined {
+  if (!snapshot) return undefined;
+  if (isProviderInstanceIconUrl(snapshot.customIconUrl)) return snapshot.customIconUrl;
+  if (snapshot.driver === "acpRegistry" || isProviderInstanceIconUrl(snapshot.iconUrl)) {
+    return snapshot.iconUrl;
+  }
+  return undefined;
+}
+
 export function deriveProviderInstanceEntries(
   providers: ReadonlyArray<ServerProvider>,
 ): ReadonlyArray<ProviderInstanceEntry> {
@@ -94,15 +105,13 @@ export function deriveProviderInstanceEntries(
     const driverKind = snapshot.driver;
     const defaultId = defaultInstanceIdForDriver(driverKind);
     const isDefault = instanceId === defaultId;
+    const resolvedIconUrl = providerSnapshotIconUrl(snapshot);
     return {
       instanceId,
       driverKind,
       displayName: resolveProviderInstanceDisplayName(snapshot),
       accentColor: normalizeProviderAccentColor(snapshot.accentColor),
-      ...((driverKind === "acpRegistry" || isProviderInstanceIconUrl(snapshot.iconUrl)) &&
-      snapshot.iconUrl
-        ? { acpRegistryIconUrl: snapshot.iconUrl }
-        : {}),
+      ...(resolvedIconUrl ? { acpRegistryIconUrl: resolvedIconUrl } : {}),
       continuationGroupKey: snapshot.continuation?.groupKey,
       enabled: snapshot.enabled,
       installed: snapshot.installed,

@@ -53,10 +53,18 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+import {
+  evaluateDesktopPresence,
+  isTerminalThreadRead,
+  readSmartMobileNotificationsConfig,
+  suppressedThreadExpiryMs,
+} from "./DesktopNotificationPresence.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
@@ -436,6 +444,9 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
+  const hostPowerMonitor = yield* Effect.serviceOption(HostPowerMonitor.HostPowerMonitor);
+  const backgroundPolicyService = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
+  const smartNotifications = yield* readSmartMobileNotificationsConfig;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -508,6 +519,101 @@ export const make = Effect.gen(function* () {
   // during the pause publish their latest state once when it ends.
   let publishPausedUntilMs = 0;
   const pausedThreads = new Set<ThreadId>();
+  const suppressedThreads = new Map<ThreadId, number | null>();
+  let idleRecheckFiber: Fiber.Fiber<void> | undefined;
+  let idleRecheckDeadlineMs: number | undefined;
+  const cancelIdleRecheck = Effect.gen(function* () {
+    const fiber = idleRecheckFiber;
+    idleRecheckFiber = undefined;
+    idleRecheckDeadlineMs = undefined;
+    if (fiber !== undefined) {
+      yield* Fiber.interrupt(fiber);
+    }
+  });
+  const pruneExpiredSuppressedThreads = (nowMs: number) => {
+    for (const [id, expiresAtMs] of suppressedThreads) {
+      if (expiresAtMs !== null && nowMs >= expiresAtMs) {
+        suppressedThreads.delete(id);
+      }
+    }
+  };
+  const checkDesktopPresence = Effect.gen(function* () {
+    if (!smartNotifications.enabled) {
+      return { active: false, recheckAfterMs: null };
+    }
+    const power = Option.isSome(hostPowerMonitor)
+      ? yield* (hostPowerMonitor.value.refresh ?? hostPowerMonitor.value.snapshot).pipe(
+          Effect.orElseSucceed(() => null),
+        )
+      : null;
+    const backgroundPolicy = Option.isSome(backgroundPolicyService)
+      ? yield* backgroundPolicyService.value.snapshot.pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    return evaluateDesktopPresence({
+      power,
+      backgroundPolicy,
+      nowMs,
+      idleThresholdSeconds: smartNotifications.idleThresholdSeconds,
+    });
+  });
+  const flushSuppressedThreads = Effect.gen(function* () {
+    yield* cancelIdleRecheck;
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    pruneExpiredSuppressedThreads(nowMs);
+    if (suppressedThreads.size === 0) return;
+    const threadIds = [...suppressedThreads.keys()];
+    suppressedThreads.clear();
+    yield* Effect.forEach(threadIds, (id) => enqueueTopLevelPublish(id), { discard: true });
+  });
+  let scheduleIdleRecheck: (delayMs: number) => Effect.Effect<void> = () => Effect.void;
+  scheduleIdleRecheck = Effect.fnUntraced(function* (delayMs: number) {
+    if (suppressedThreads.size === 0) return;
+    const nowMs = (yield* DateTime.now).epochMilliseconds;
+    const targetDeadlineMs = nowMs + delayMs;
+    if (
+      idleRecheckFiber !== undefined &&
+      idleRecheckDeadlineMs !== undefined &&
+      idleRecheckDeadlineMs <= targetDeadlineMs
+    ) {
+      return;
+    }
+    yield* cancelIdleRecheck;
+    idleRecheckDeadlineMs = targetDeadlineMs;
+    let fiberRef: Fiber.Fiber<void> | undefined;
+    const fiber = yield* Effect.sleep(delayMs).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          if (idleRecheckFiber !== fiberRef) return;
+          idleRecheckFiber = undefined;
+          idleRecheckDeadlineMs = undefined;
+          const wakeNowMs = (yield* DateTime.now).epochMilliseconds;
+          pruneExpiredSuppressedThreads(wakeNowMs);
+          if (suppressedThreads.size === 0) return;
+          const presence = yield* checkDesktopPresence;
+          if (!presence.active) {
+            yield* flushSuppressedThreads;
+          } else if (presence.recheckAfterMs !== null) {
+            yield* scheduleIdleRecheck(presence.recheckAfterMs);
+          }
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("smart mobile notifications idle recheck failed", {
+              cause: Cause.pretty(cause),
+            }),
+      ),
+      Effect.forkIn(scope),
+    );
+    fiberRef = fiber;
+    if (idleRecheckDeadlineMs === targetDeadlineMs) {
+      idleRecheckFiber = fiber;
+    } else {
+      yield* Fiber.interrupt(fiber);
+    }
+  });
   const pausePublishing = Effect.fnUntraced(function* (
     threadId: ThreadId,
     retryAfterSeconds: number,
@@ -536,6 +642,8 @@ export const make = Effect.gen(function* () {
     cachedRelayClient = undefined;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
+    suppressedThreads.clear();
+    yield* cancelIdleRecheck;
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
@@ -648,6 +756,9 @@ export const make = Effect.gen(function* () {
     });
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
+    if (snapshot.state === null) {
+      suppressedThreads.delete(threadId);
+    }
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
       !hasLivePublishedState(publishedStateByThread, threadId)
@@ -716,6 +827,26 @@ export const make = Effect.gen(function* () {
           : null;
       if (unsettled?.state?.phase === "completed") {
         const completion = unsettled.state;
+        if (
+          smartNotifications.enabled &&
+          ((Option.isSome(thread) && isTerminalThreadRead(thread.value)) ||
+            (yield* checkDesktopPresence).active)
+        ) {
+          heldCompletions.delete(threadId);
+          publishConfirmDeadlines.delete(threadId);
+          suppressedThreads.delete(threadId);
+          if (hasLivePublishedState(publishedStateByThread, threadId)) {
+            yield* publishState({
+              projectId: unsettled.projectId,
+              state: null,
+              reason: unsettled.reason,
+            }).pipe(withRelayClientTracing);
+            yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+              new Map(publishedStates).set(threadId, CLEARED_PUBLISH_IDENTITY),
+            );
+          }
+          return;
+        }
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
@@ -755,6 +886,70 @@ export const make = Effect.gen(function* () {
       childAlert?.requestId === childRequestId
         ? { ...snapshot.state, updatedAt: childAlert.updatedAt }
         : snapshot.state;
+
+    if (smartNotifications.enabled && state !== null) {
+      if (
+        (state.phase === "completed" || state.phase === "failed") &&
+        Option.isSome(thread) &&
+        isTerminalThreadRead(thread.value)
+      ) {
+        suppressedThreads.delete(threadId);
+        publishConfirmDeadlines.delete(threadId);
+        heldCompletions.delete(threadId);
+        if (hasLivePublishedState(publishedStateByThread, threadId)) {
+          yield* publishState({
+            projectId: snapshot.projectId,
+            state: null,
+            reason: snapshot.reason,
+          }).pipe(withRelayClientTracing);
+          yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+            new Map(publishedStates).set(threadId, CLEARED_PUBLISH_IDENTITY),
+          );
+        }
+        yield* Effect.logDebug("agent activity publish skipped; thread already read on desktop", {
+          environmentId,
+          threadId,
+          phase: state.phase,
+        });
+        return;
+      }
+
+      const presence = yield* checkDesktopPresence;
+      if (presence.active) {
+        publishConfirmDeadlines.delete(threadId);
+        heldCompletions.delete(threadId);
+        if (hasLivePublishedState(publishedStateByThread, threadId)) {
+          yield* publishState({
+            projectId: snapshot.projectId,
+            state: null,
+            reason: snapshot.reason,
+          }).pipe(withRelayClientTracing);
+          yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+            new Map(publishedStates).set(threadId, CLEARED_PUBLISH_IDENTITY),
+          );
+        }
+        const nowMs = (yield* DateTime.now).epochMilliseconds;
+        const expiry = suppressedThreadExpiryMs({ state, thread, nowMs });
+        if (expiry === "skip") {
+          suppressedThreads.delete(threadId);
+        } else {
+          suppressedThreads.set(threadId, expiry);
+          if (presence.recheckAfterMs !== null) {
+            yield* scheduleIdleRecheck(presence.recheckAfterMs);
+          }
+        }
+        yield* Effect.logDebug("agent activity publish suppressed; desktop user active", {
+          environmentId,
+          threadId,
+          phase: state.phase,
+        });
+        return;
+      }
+      suppressedThreads.delete(threadId);
+    } else if (state === null) {
+      suppressedThreads.delete(threadId);
+    }
+
     yield* publishState({
       projectId: snapshot.projectId,
       state,
@@ -1041,6 +1236,12 @@ export const make = Effect.gen(function* () {
       yield* forkParked(
         Stream.runForEach(threads.streamDomainEvents, (event) => {
           const threadId = eventThreadId(event);
+          if (
+            smartNotifications.enabled &&
+            (event.type === "thread.visited" || event.type === "thread.visit-recorded")
+          ) {
+            suppressedThreads.delete(threadId);
+          }
           if (!shouldPublishAgentAwarenessEvent(event)) {
             return Effect.void;
           }
@@ -1050,6 +1251,19 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
         }),
       );
+      if (smartNotifications.enabled && Option.isSome(hostPowerMonitor)) {
+        yield* forkParked(
+          Stream.runForEach(hostPowerMonitor.value.streamChanges, (power) => {
+            if (
+              suppressedThreads.size === 0 ||
+              !(power.locked === "true" || power.suspended || power.idle === "true")
+            ) {
+              return Effect.void;
+            }
+            return flushSuppressedThreads;
+          }),
+        );
+      }
     },
   );
 

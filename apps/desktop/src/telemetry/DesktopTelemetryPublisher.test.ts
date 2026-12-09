@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -124,6 +125,75 @@ describe("DesktopTelemetryPublisher", () => {
 
         assert.isDefined(closeFiber.pollUnsafe());
       }),
+  );
+
+  it.effect("triggers an immediate power sample when sampleHostPower is received", () =>
+    Effect.gen(function* () {
+      const allowFirstPoll = yield* Deferred.make<void>();
+      let sampleCalls = 0;
+      const layerPower = Layer.succeed(
+        ElectronPowerMonitor.ElectronPowerMonitor,
+        ElectronPowerMonitor.ElectronPowerMonitor.of({
+          isOnBatteryPower: Effect.succeed(false),
+          getSystemIdleTime: Effect.gen(function* () {
+            sampleCalls += 1;
+            if (sampleCalls === 1) {
+              yield* Deferred.await(allowFirstPoll);
+              return 120;
+            }
+            return 3;
+          }),
+          getSystemIdleState: () => Effect.succeed("active"),
+          getCurrentThermalState: Effect.succeed("nominal"),
+          onSimpleEvent: () => Effect.void,
+          onThermalStateChange: () => Effect.void,
+          onSpeedLimitChange: () => Effect.void,
+        }),
+      );
+      const layer = DesktopTelemetryPublisher.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerElectronApp([]),
+            layerPower,
+            layerHistory,
+            Layer.mock(ElectronShell.ElectronShell, {}),
+            Layer.succeed(DesktopShellEnvironment.DesktopShellEnvironment, {
+              installIntoProcess: Effect.succeed(true),
+              awaitDiscovery: Effect.succeed(true),
+              awaitUserShellDiscovery: Effect.succeed(true),
+              discoveryFinished: Effect.succeed(true),
+              updates: Stream.empty,
+            }),
+          ),
+        ),
+      );
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layer, scope);
+      const publisher = Context.get(context, DesktopTelemetryPublisher.DesktopTelemetryPublisher);
+      const firstWaiter = yield* Stream.runHead(publisher.changes).pipe(Effect.forkChild);
+      const secondWaiter = yield* publisher.changes.pipe(
+        Stream.drop(1),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+
+      yield* Deferred.succeed(allowFirstPoll, undefined);
+      const first = yield* Fiber.join(firstWaiter);
+      assert.isTrue(Option.isSome(first));
+      if (Option.isSome(first)) {
+        assert.strictEqual(first.value.power.idleSeconds, 120);
+      }
+
+      yield* publisher.handleControlForSource("server", { version: 1, type: "sampleHostPower" });
+      const second = yield* Fiber.join(secondWaiter);
+      assert.isTrue(Option.isSome(second));
+      if (Option.isSome(second)) {
+        assert.strictEqual(second.value.power.idleSeconds, 3);
+      }
+
+      yield* Scope.close(scope, Exit.void);
+    }),
   );
 });
 

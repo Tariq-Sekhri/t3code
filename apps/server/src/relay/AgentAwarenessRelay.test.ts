@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
   EventId,
+  type HostPowerSnapshot,
   NodeId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
@@ -14,6 +15,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,6 +36,8 @@ import {
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -41,6 +45,7 @@ import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
+const THIRD_THREAD_ID = ThreadId.make("relay-thread-3");
 const PROJECT_ID = ProjectId.make("relay-project");
 const NOW = "2026-09-04T12:00:00.000Z";
 
@@ -167,6 +172,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly smartNotificationsEnv?: Record<string, string>;
+    readonly hostPowerMonitor?: HostPowerMonitor.HostPowerMonitor["Service"];
+    readonly backgroundPolicy?: BackgroundPolicy.BackgroundPolicy["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -309,7 +317,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     updatedAt: NOW,
     deletedAt: null,
   };
-  const relay = yield* AgentAwarenessRelay.make.pipe(
+  const relay = AgentAwarenessRelay.make.pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -334,7 +342,30 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
-  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
+  const relayWithOptionalServices = options.hostPowerMonitor
+    ? relay.pipe(Effect.provideService(HostPowerMonitor.HostPowerMonitor, options.hostPowerMonitor))
+    : relay;
+  const relayWithPolicy = options.backgroundPolicy
+    ? relayWithOptionalServices.pipe(
+        Effect.provideService(BackgroundPolicy.BackgroundPolicy, options.backgroundPolicy),
+      )
+    : relayWithOptionalServices;
+  const builtRelay = yield* options.smartNotificationsEnv
+    ? relayWithPolicy.pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: options.smartNotificationsEnv })),
+        ),
+      )
+    : relayWithPolicy;
+  return {
+    relay: builtRelay,
+    secrets,
+    secretReads,
+    currentShell,
+    shellReads,
+    publications,
+    catchUp,
+  };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -777,6 +808,291 @@ describe("AgentAwarenessRelay", () => {
       yield* TestClock.adjust("30 seconds");
       yield* relay.drain;
       assert.equal(publications.length, 2);
+    }),
+  );
+
+  it.effect("suppresses phone alerts while active on desktop and clears stale running cards", () =>
+    Effect.gen(function* () {
+      const t0 = yield* DateTime.now;
+      const basePower = {
+        source: "electron-main",
+        idle: "false",
+        idleSeconds: 2,
+        locked: "false",
+        suspended: false,
+        onBattery: "false",
+        lowPowerMode: "unknown",
+        thermalState: "nominal",
+        stale: false,
+        updatedAt: t0,
+      } as const;
+      const monitor = yield* HostPowerMonitor.make(basePower);
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        smartNotificationsEnv: { T3CODE_SMART_MOBILE_NOTIFICATIONS: "true" },
+        hostPowerMonitor: monitor,
+      });
+
+      // Active desktop suppresses running, waiting_for_approval, and unread completed.
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        currentShell,
+        shell({
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-1"),
+            kind: "command",
+            createdAt: t0,
+          },
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "completed",
+          latestRunCompletedAt: DateTime.add(t0, { seconds: 1 }),
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 0);
+
+      // Returning to desktop after a turn started while away clears the live card instead of alerting.
+      const transitionMonitor = yield* HostPowerMonitor.make({
+        ...basePower,
+        locked: "true",
+        updatedAt: yield* DateTime.now,
+      });
+      const transition = yield* makeTestRelay({
+        smartNotificationsEnv: { T3CODE_SMART_MOBILE_NOTIFICATIONS: "true" },
+        hostPowerMonitor: transitionMonitor,
+      });
+      yield* transition.relay.publishThread(THREAD_ID);
+      assert.deepStrictEqual(
+        transition.publications.map((publication) => publication.state?.phase ?? null),
+        ["running"],
+      );
+      yield* transitionMonitor.report({
+        ...basePower,
+        locked: "false",
+        idleSeconds: 0,
+        updatedAt: yield* DateTime.now,
+      });
+      yield* Ref.set(
+        transition.currentShell,
+        shell({
+          status: "completed",
+          latestRunCompletedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
+        }),
+      );
+      yield* transition.relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* transition.relay.drain;
+      assert.deepStrictEqual(
+        transition.publications.map((publication) => publication.state?.phase ?? null),
+        ["running", null],
+      );
+    }),
+  );
+
+  it.effect(
+    "catches up unread suppressed threads on screen lock while skipping threads visited on desktop",
+    () =>
+      Effect.gen(function* () {
+        const t0 = yield* DateTime.now;
+        const activePower = {
+          source: "electron-main",
+          idle: "false",
+          idleSeconds: 5,
+          locked: "false",
+          suspended: false,
+          onBattery: "false",
+          lowPowerMode: "unknown",
+          thermalState: "nominal",
+          stale: false,
+          updatedAt: t0,
+        } as const;
+        const monitor = yield* HostPowerMonitor.make(activePower);
+        const completedAt = DateTime.add(t0, { seconds: 1 });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            THREAD_ID,
+            shell({
+              id: THREAD_ID,
+              status: "completed",
+              latestRunCompletedAt: completedAt,
+              lastVisitedAt: null,
+            }),
+          ],
+          [
+            SECOND_THREAD_ID,
+            shell({
+              id: SECOND_THREAD_ID,
+              status: "completed",
+              latestRunCompletedAt: completedAt,
+              lastVisitedAt: null,
+            }),
+          ],
+          [
+            THIRD_THREAD_ID,
+            shell({
+              id: THIRD_THREAD_ID,
+              status: "running",
+              pendingRuntimeRequest: {
+                id: RuntimeRequestId.make("req-approval"),
+                kind: "command",
+                createdAt: t0,
+              },
+            }),
+          ],
+        ]);
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const { relay, publications } = yield* makeTestRelay({
+          smartNotificationsEnv: { T3CODE_SMART_MOBILE_NOTIFICATIONS: "true" },
+          hostPowerMonitor: monitor,
+          readShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* relay.start();
+        yield* Queue.take(pulls);
+
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        yield* relay.publishThread(THIRD_THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 0);
+
+        // User reads SECOND_THREAD_ID on desktop before locking Windows.
+        const visitedAt = DateTime.add(completedAt, { seconds: 1 });
+        shells.set(
+          SECOND_THREAD_ID,
+          shell({
+            id: SECOND_THREAD_ID,
+            status: "completed",
+            latestRunCompletedAt: completedAt,
+            lastVisitedAt: visitedAt,
+          }),
+        );
+        yield* Queue.offer(events, {
+          id: EventId.make("event:visit-second"),
+          type: "thread.visit-recorded",
+          threadId: SECOND_THREAD_ID,
+          occurredAt: visitedAt,
+          payload: { lastVisitedAt: visitedAt },
+        });
+        yield* Queue.take(pulls);
+
+        yield* monitor.report({
+          ...activePower,
+          locked: "true",
+          updatedAt: yield* DateTime.now,
+        });
+        yield* Effect.yieldNow;
+        yield* relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        assert.deepStrictEqual(
+          publications
+            .map((publication) => ({
+              threadId: publication.state?.threadId,
+              phase: publication.state?.phase,
+            }))
+            .toSorted((a, b) => (a.threadId ?? "").localeCompare(b.threadId ?? "")),
+          [
+            { threadId: THREAD_ID, phase: "completed" },
+            { threadId: THIRD_THREAD_ID, phase: "waiting_for_approval" },
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "catches up via idle recheck timer using HostPowerMonitor.refresh once idle exceeds threshold",
+    () =>
+      Effect.gen(function* () {
+        const t0 = yield* DateTime.now;
+        const basePower = {
+          source: "electron-main",
+          idle: "false",
+          idleSeconds: 10,
+          locked: "false",
+          suspended: false,
+          onBattery: "false",
+          lowPowerMode: "unknown",
+          thermalState: "nominal",
+          stale: false,
+          updatedAt: t0,
+        } as const;
+        let reportSample: ((snapshot: HostPowerSnapshot) => Effect.Effect<void>) | undefined;
+        const monitor = yield* HostPowerMonitor.make(
+          basePower,
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const elapsedSec = Math.floor(
+              (DateTime.toEpochMillis(now) - DateTime.toEpochMillis(t0)) / 1_000,
+            );
+            if (reportSample) {
+              yield* reportSample({
+                ...basePower,
+                idleSeconds: 10 + elapsedSec,
+                updatedAt: now,
+              });
+            }
+            return true;
+          }),
+        );
+        reportSample = monitor.report;
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          smartNotificationsEnv: { T3CODE_SMART_MOBILE_NOTIFICATIONS: "true" },
+          hostPowerMonitor: monitor,
+        });
+        yield* Ref.set(
+          currentShell,
+          shell({
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-idle"),
+              kind: "command",
+              createdAt: t0,
+            },
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 0);
+
+        yield* TestClock.adjust("51 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 1);
+        assert.equal(publications[0]?.state?.phase, "waiting_for_approval");
+      }),
+  );
+
+  it.effect("publishes immediately when smart notifications are enabled and Windows is idle", () =>
+    Effect.gen(function* () {
+      const t0 = yield* DateTime.now;
+      const monitor = yield* HostPowerMonitor.make({
+        source: "electron-main",
+        idle: "true",
+        idleSeconds: 65,
+        locked: "false",
+        suspended: false,
+        onBattery: "false",
+        lowPowerMode: "unknown",
+        thermalState: "nominal",
+        stale: false,
+        updatedAt: t0,
+      });
+      const { relay, publications } = yield* makeTestRelay({
+        smartNotificationsEnv: { T3CODE_SMART_MOBILE_NOTIFICATIONS: "true" },
+        hostPowerMonitor: monitor,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+      assert.equal(publications[0]?.state?.phase, "running");
     }),
   );
 });

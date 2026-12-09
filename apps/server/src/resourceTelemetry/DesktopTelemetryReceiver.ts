@@ -205,6 +205,8 @@ export class DesktopTelemetryReceiver extends Context.Service<
     readonly revealItemInFolder: (
       path: string,
     ) => Effect.Effect<boolean, DesktopTelemetryControlError>;
+    /** Triggers an immediate host-power sample from desktop; false when no desktop app hosts this server. */
+    readonly requestHostPowerSample: Effect.Effect<boolean, DesktopTelemetryControlError>;
     readonly desktopUpdates: Effect.Effect<
       {
         readonly latest: Option.Option<DesktopUpdateStatusReport>;
@@ -773,6 +775,11 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
       yield* sendControlMessage({ version: 1, type: "revealItemInFolder", path });
       return true;
     }),
+    requestHostPowerSample: Effect.gen(function* () {
+      if (config.desktopTelemetryControlFd === undefined) return false;
+      yield* sendControlMessage({ version: 1, type: "sampleHostPower" });
+      return true;
+    }).pipe(Effect.withSpan("DesktopTelemetryReceiver.requestHostPowerSample")),
     desktopUpdates: Effect.gen(function* () {
       const subscription = yield* PubSub.subscribe(updateReportChanges);
       const initial = yield* Ref.get(latestUpdateReport);
@@ -837,6 +844,7 @@ export const layerTest = (
       revealItemInFolder: Effect.fn("DesktopTelemetryReceiver.revealItemInFolder")(function () {
         return Effect.succeed(false);
       }),
+      requestHostPowerSample: overrides.requestHostPowerSample ?? Effect.succeed(false),
       desktopUpdates:
         overrides.desktopUpdates ??
         Effect.succeed({

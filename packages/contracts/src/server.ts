@@ -27,7 +27,11 @@ import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
-import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceIconUrl,
+  ProviderInstanceId,
+} from "./providerInstance.ts";
 import {
   ServerProviderUsageLimits,
   type UsageLimitSourceSnapshot,
@@ -268,15 +272,21 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
+export const SERVER_PROVIDER_ICON_URL_MAX_CHARS = 2_048;
+
 export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
-  // Validate driver-supplied remote icons against the driver's trusted origin. A user-chosen
-  // instance icon arrives here as an embedded data URL, hence the larger limit.
-  iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(65_536))),
+  // Validate driver-supplied remote icons against the driver's trusted origin.
+  iconUrl: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(SERVER_PROVIDER_ICON_URL_MAX_CHARS)),
+  ),
+  // Fork: full-size user-chosen instance icon (data URL); kept separate from `iconUrl`
+  // so upstream mobile clients (capped at 2,048 chars on `iconUrl`) never drop the provider.
+  customIconUrl: Schema.optional(ProviderInstanceIconUrl),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),

@@ -300,39 +300,66 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect.each([{ displayName: "Renamed" }, { iconUrl: "data:image/png;base64,iVBORw0KGgo=" }])(
-    "keeps the live instance when only %o changes",
-    (presentation) =>
-      Effect.gen(function* () {
-        let closed = 0;
-        const driver: typeof CodexDriver = {
-          ...CodexDriver,
-          create: (input) =>
-            Effect.gen(function* () {
-              const instance = yield* CodexDriver.create(input);
-              yield* Effect.addFinalizer(() => Effect.sync(() => closed++));
-              return instance;
-            }),
-        };
-        const instanceId = ProviderInstanceId.make("account-a");
-        const entry = {
-          driver: CodexDriver.driverKind,
-          enabled: false,
-          displayName: "Account A",
-          config: makeCodexConfig({}),
-        };
-        const { registry, mutator } = yield* makeProviderInstanceRegistry({
-          drivers: [driver],
-          configMap: { [instanceId]: entry },
-        });
-        const instance = yield* registry.getInstance(instanceId);
-        const changes = yield* registry.subscribeChanges;
-        yield* mutator.reconcile({ [instanceId]: { ...entry, ...presentation } });
-        expect(closed).toBe(0);
-        expect(yield* registry.getInstance(instanceId)).toBe(instance);
+  it.effect.each([
+    { displayName: "Renamed" },
+    { iconUrl: "data:image/png;base64,iVBORw0KGgo=" },
+    { iconUrl: `data:image/png;base64,${"A".repeat(3_900)}` },
+    {
+      iconUrl: `data:image/png;base64,${"A".repeat(3_900)}`,
+      mobileIconUrl: "data:image/png;base64,iVBORw0KGgo=",
+    },
+  ])("keeps the live instance when only %o changes", (presentation) =>
+    Effect.gen(function* () {
+      let closed = 0;
+      const driver: typeof CodexDriver = {
+        ...CodexDriver,
+        create: (input) =>
+          Effect.gen(function* () {
+            const instance = yield* CodexDriver.create(input);
+            yield* Effect.addFinalizer(() => Effect.sync(() => closed++));
+            return instance;
+          }),
+      };
+      const instanceId = ProviderInstanceId.make("account-a");
+      const entry = {
+        driver: CodexDriver.driverKind,
+        enabled: false,
+        displayName: "Account A",
+        config: makeCodexConfig({}),
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [instanceId]: entry },
+      });
+      const instance = yield* registry.getInstance(instanceId);
+      const changes = yield* registry.subscribeChanges;
+      yield* mutator.reconcile({ [instanceId]: { ...entry, ...presentation } });
+      expect(closed).toBe(0);
+      expect(yield* registry.getInstance(instanceId)).toBe(instance);
+      yield* PubSub.take(changes);
+      const snapshot = yield* instance!.snapshot.getSnapshot;
+      if ("iconUrl" in presentation) {
+        expect(snapshot.customIconUrl).toBe(presentation.iconUrl);
+        if ("mobileIconUrl" in presentation) {
+          expect(snapshot.iconUrl).toBe(presentation.mobileIconUrl);
+        } else if (presentation.iconUrl.length <= 2_048) {
+          expect(snapshot.iconUrl).toBe(presentation.iconUrl);
+        } else {
+          expect(snapshot.iconUrl).toBeUndefined();
+        }
+      } else {
+        expect(snapshot).toMatchObject(presentation);
+      }
+
+      if ("iconUrl" in presentation) {
+        // Clearing iconUrl removes customIconUrl and any custom data-URL iconUrl.
+        yield* mutator.reconcile({ [instanceId]: entry });
         yield* PubSub.take(changes);
-        expect(yield* instance!.snapshot.getSnapshot).toMatchObject(presentation);
-      }).pipe(Effect.provide(layerTest)),
+        const cleared = yield* instance!.snapshot.getSnapshot;
+        expect(cleared.customIconUrl).toBeUndefined();
+        expect(cleared.iconUrl).toBeUndefined();
+      }
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("retires the adapter only when a runtime setting changes", () =>

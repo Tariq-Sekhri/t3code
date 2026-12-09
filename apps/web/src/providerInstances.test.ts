@@ -135,6 +135,14 @@ describe("deriveProviderInstanceEntries icon", () => {
     expect(entry?.acpRegistryIconUrl).toBe(iconUrl);
   });
 
+  it("uses customIconUrl when iconUrl is omitted for oversized custom icons", () => {
+    const customIconUrl = `data:image/png;base64,${"A".repeat(3_900)}`;
+    const [entry] = deriveProviderInstanceEntries([
+      { ...provider({ provider: opencode, instanceId: "opencode_dylan" }), customIconUrl },
+    ]);
+    expect(entry?.acpRegistryIconUrl).toBe(customIconUrl);
+  });
+
   it("ignores a remote icon on a driver that draws its own logo", () => {
     const [entry] = deriveProviderInstanceEntries([
       {

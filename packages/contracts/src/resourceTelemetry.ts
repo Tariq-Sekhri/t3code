@@ -538,11 +538,19 @@ export const DesktopTelemetryRevealItemInFolder = Schema.Struct({
   path: Schema.NonEmptyString,
 });
 
+/** Triggers an immediate powerMonitor idle/lock sample from Electron main. */
+export const DesktopTelemetrySampleHostPower = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("sampleHostPower"),
+});
+export type DesktopTelemetrySampleHostPower = typeof DesktopTelemetrySampleHostPower.Type;
+
 export const DesktopTelemetryControlMessage = Schema.Union([
   DesktopTelemetryServerReady,
   DesktopTelemetryRevealItemInFolder,
   DesktopTelemetrySetDiagnosticsDemand,
   DesktopTelemetrySetHostPowerIntervals,
+  DesktopTelemetrySampleHostPower,
   DesktopTelemetryRequestDesktopUpdate,
   DesktopTelemetryCommitDesktopUpdate,
   DesktopTelemetryCancelDesktopUpdate,

@@ -86,12 +86,19 @@ export const ProviderInstanceIconUrl = TrimmedNonEmptyString.check(
 );
 export const isProviderInstanceIconUrl = Schema.is(ProviderInstanceIconUrl);
 
+/** Fork: small icon sent to mobile clients, which cap `ServerProvider.iconUrl` at 2,048 chars. */
+export const ProviderInstanceMobileIconUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(2_048),
+  Schema.isPattern(PROVIDER_INSTANCE_ICON_URL_PATTERN),
+);
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   iconUrl: Schema.optional(ProviderInstanceIconUrl),
+  mobileIconUrl: Schema.optional(ProviderInstanceMobileIconUrl),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),

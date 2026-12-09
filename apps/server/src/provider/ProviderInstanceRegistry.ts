@@ -1,7 +1,9 @@
 import {
+  isProviderInstanceIconUrl,
   PROVIDER_DISPLAY_NAMES,
   providerInstanceConfigEnabledFlag,
   ProviderInstanceId,
+  SERVER_PROVIDER_ICON_URL_MAX_CHARS,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   type ProviderInstanceEnvironment,
@@ -76,6 +78,7 @@ const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
   iconUrl: _iconUrl,
+  mobileIconUrl: _mobileIconUrl,
   usageAccess: _usageAccess,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
@@ -101,8 +104,18 @@ const withLivePresentation = (
       if (stamped) next[key] = stamped;
       else delete next[key];
     }
-    // The user's icon replaces whatever the driver reports; without one the driver's stays.
-    if (current.iconUrl) next.iconUrl = current.iconUrl;
+    // The user's icon replaces whatever the driver reports. Desktop reads `customIconUrl`;
+    // `iconUrl` stays within upstream's 2,048-char cap so official mobile clients decode it.
+    const mobileIconUrl =
+      current.mobileIconUrl ??
+      (current.iconUrl && current.iconUrl.length <= SERVER_PROVIDER_ICON_URL_MAX_CHARS
+        ? current.iconUrl
+        : undefined);
+    const desktopIconUrl = current.iconUrl ?? current.mobileIconUrl;
+    if (desktopIconUrl) next.customIconUrl = desktopIconUrl;
+    else delete next.customIconUrl;
+    if (mobileIconUrl) next.iconUrl = mobileIconUrl;
+    else if (isProviderInstanceIconUrl(next.iconUrl)) delete next.iconUrl;
     return next;
   };
   const { snapshot, snapshotForCwd } = instance;

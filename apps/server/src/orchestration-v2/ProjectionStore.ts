@@ -1436,7 +1436,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "activeRunId"
     | "latestRunId"
     | "hasActionableProposedPlan"
-  >;
+  > &
+  Partial<Pick<OrchestrationV2ThreadShell, "lastVisitedAt">>;
 
 type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
@@ -11823,6 +11824,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               modelSelection: state.thread.modelSelection,
               settledOverride: state.thread.settledOverride,
               updatedAt: state.updatedAt,
+              lastVisitedAt: state.thread.lastVisitedAt,
               status: state.latestRunStatus,
               activityRunStatus: state.activityRunStatus,
               latestRunCompletedAt: state.latestRunCompletedAt,

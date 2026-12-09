@@ -581,6 +581,8 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         // Fork: agents see when each message was sent.
         T3CODE_MESSAGE_TIMESTAMPS: "true",
+        // Fork: suppress phone pushes while active on Windows; catch up on lock/idle.
+        T3CODE_SMART_MOBILE_NOTIFICATIONS: "true",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
