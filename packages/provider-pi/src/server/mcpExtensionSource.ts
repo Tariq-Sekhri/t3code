@@ -3,7 +3,10 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  GLOBAL_INSTRUCTIONS_FILE_ENV,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 
@@ -34,6 +37,7 @@ const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const BROWSER_TOOLS_ENV = ${JSON.stringify(T3_MCP_BROWSER_TOOLS_ENV)};
+const GLOBAL_INSTRUCTIONS_FILE_ENV = ${JSON.stringify(GLOBAL_INSTRUCTIONS_FILE_ENV)};
 const BROWSER_INSTRUCTIONS = ${JSON.stringify(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
@@ -675,9 +679,23 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   });
 
   // Keep guidance in the system prompt so leading slash commands still expand.
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     reconcileDiscovery(ctx);
-    const instructions = ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS + (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "");
+    let globalBlock = "";
+    const globalPath = env(GLOBAL_INSTRUCTIONS_FILE_ENV)?.trim();
+    if (globalPath) {
+      try {
+        const content = (await NodeFSP.readFile(globalPath, "utf8"))
+          .replace(/^\\uFEFF/, "")
+          .replaceAll(/\\r\\n?/g, "\\n")
+          .trim();
+        if (content) {
+          const safePath = globalPath.replaceAll(/\\s+/g, " ").trim().replaceAll('"', "'");
+          globalBlock = '\\n\\n<global_instructions path="' + safePath + '">\\n' + content + "\\n</global_instructions>";
+        }
+      } catch {}
+    }
+    const instructions = ORCHESTRATION_INSTRUCTIONS + "\\n\\n" + PULL_REQUEST_LINKING_INSTRUCTIONS + (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "") + globalBlock;
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

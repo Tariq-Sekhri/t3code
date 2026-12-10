@@ -1,6 +1,11 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Runtime instruction builders run synchronously across adapters outside Effect.
+import * as NodeFS from "node:fs";
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
+
+/** Fork: path to a global Markdown instructions file appended for every provider; unset by default so upstream tests keep exact text. */
+export const GLOBAL_INSTRUCTIONS_FILE_ENV = "T3CODE_GLOBAL_INSTRUCTIONS_FILE";
 
 /** None while agent feedback is off, so users who never opt in pay no context for it. */
 const AGENT_FEEDBACK_INSTRUCTIONS = {
@@ -24,6 +29,8 @@ export function buildRuntimeInstructions(runtime: {
   readonly reasoningEffort?: string | undefined;
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
+  /** False when the adapter delivers global instructions separately (e.g. chunked for Codex). */
+  readonly globalInstructions?: boolean;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
 }): string {
@@ -40,15 +47,119 @@ export function buildRuntimeInstructions(runtime: {
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+  const globalInstructions = runtime.globalInstructions === false ? "" : buildGlobalInstructions();
   const linked =
     runtime.pullRequestLinking === false
       ? runtimeInfo
       : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  return [
+    linked + feedback,
+    ...(workspace === "" ? [] : [workspace]),
+    ...(globalInstructions === "" ? [] : [globalInstructions]),
+  ].join("\n\n");
 }
 
 function toSingleLine(value: string): string {
   return value.replaceAll(/\s+/g, " ").trim();
+}
+
+const textEncoder = new TextEncoder();
+
+const byteLength = (value: string) => textEncoder.encode(value).length;
+
+function readGlobalInstructionsFile(
+  filePath?: string,
+): { readonly path: string; readonly content: string } | undefined {
+  const rawPath = (filePath ?? process.env[GLOBAL_INSTRUCTIONS_FILE_ENV])?.trim() ?? "";
+  if (rawPath === "") return undefined;
+  try {
+    const raw = NodeFS.readFileSync(rawPath, "utf8");
+    const content = raw
+      .replace(/^\uFEFF/, "")
+      .replaceAll(/\r\n?/g, "\n")
+      .trim();
+    return content === "" ? undefined : { path: rawPath, content };
+  } catch {
+    return undefined;
+  }
+}
+
+function formatGlobalInstructionsTag(
+  safePath: string,
+  content: string,
+  part?: { readonly index: number; readonly total: number },
+): string {
+  const partAttr = part === undefined ? "" : ` part="${part.index}/${part.total}"`;
+  return `<global_instructions path="${safePath}"${partAttr}>\n${content}\n</global_instructions>`;
+}
+
+function buildGlobalInstructions(filePath?: string): string {
+  const loaded = readGlobalInstructionsFile(filePath);
+  if (loaded === undefined) return "";
+  const safePath = toSingleLine(loaded.path).replaceAll('"', "'");
+  return formatGlobalInstructionsTag(safePath, loaded.content);
+}
+
+function splitUtf8Chunks(text: string, maxBytes: number): ReadonlyArray<string> {
+  const chunks: Array<string> = [];
+  let remaining = text;
+  while (remaining.length > 0) {
+    let usedBytes = 0;
+    let fitChars = 0;
+    for (const ch of remaining) {
+      const chBytes = byteLength(ch);
+      if (usedBytes + chBytes > maxBytes) break;
+      usedBytes += chBytes;
+      fitChars += ch.length;
+    }
+    if (fitChars === 0) {
+      const first = Array.from(remaining)[0] ?? remaining.slice(0, 1);
+      chunks.push(first);
+      remaining = remaining.slice(first.length);
+      continue;
+    }
+    if (fitChars >= remaining.length) {
+      chunks.push(remaining);
+      break;
+    }
+    const window = remaining.slice(0, fitChars);
+    const minBreak = Math.max(1, Math.floor(window.length / 2));
+    const doubleNewline = window.lastIndexOf("\n\n");
+    const singleNewline = window.lastIndexOf("\n");
+    let splitAt = fitChars;
+    let skip = 0;
+    if (doubleNewline >= minBreak) {
+      splitAt = doubleNewline;
+      skip = 2;
+    } else if (singleNewline >= minBreak) {
+      splitAt = singleNewline;
+      skip = 1;
+    }
+    chunks.push(remaining.slice(0, splitAt));
+    remaining = remaining.slice(splitAt + skip);
+  }
+  return chunks;
+}
+
+/** Splits the global instructions file into tagged UTF-8 chunks bounded by `maxBytes`. */
+export function buildGlobalInstructionsChunks(
+  maxBytes: number,
+  filePath?: string,
+): ReadonlyArray<string> {
+  const loaded = readGlobalInstructionsFile(filePath);
+  if (loaded === undefined) return [];
+  const safePath = toSingleLine(loaded.path).replaceAll('"', "'");
+  const single = formatGlobalInstructionsTag(safePath, loaded.content);
+  if (byteLength(single) <= maxBytes) return [single];
+  const overhead = byteLength(
+    formatGlobalInstructionsTag(safePath, "", { index: 999999, total: 999999 }),
+  );
+  const chunkBudget = maxBytes - overhead;
+  if (chunkBudget < 16) return splitUtf8Chunks(single, maxBytes);
+  const parts = splitUtf8Chunks(loaded.content, chunkBudget);
+  return parts.map((part, index) =>
+    formatGlobalInstructionsTag(safePath, part, { index: index + 1, total: parts.length }),
+  );
 }
 
 // Codex truncates context entries over 4,000 bytes, and this block is sent as its own entry.
@@ -56,9 +167,6 @@ const WORKSPACE_INSTRUCTIONS_MAX_BYTES = 3_600;
 const FOLDER_NAME_MAX_LENGTH = 64;
 // Control characters and Unicode line separators would let a name or path add lines.
 const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
-const textEncoder = new TextEncoder();
-
-const byteLength = (value: string) => textEncoder.encode(value).length;
 
 /** Names come from users and disk; keep each one a short label that cannot close the block. */
 function folderLabel(name: string): string {

@@ -121,6 +121,43 @@ describe("Pi orchestration prompt section", () => {
     assert.include(sections.t3_code_orchestration, "orchestrator_capabilities");
     assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
   });
+
+  it("appends global instructions file contents when configured and omits when missing", async () => {
+    const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-global-"));
+    try {
+      const missingBridge = await loadMcpBridge({
+        globalInstructionsFile: NodePath.join(tempDir, "missing.md"),
+      });
+      const missingResult = await missingBridge.handlers.get("before_agent_start")!(
+        { systemPrompt: "base" },
+        { ui: { notify: assert.fail } },
+      );
+      assert.notInclude(missingResult!.systemPrompt, "<global_instructions");
+
+      const agentsPath = NodePath.join(tempDir, "AGENTS.md");
+      await NodeFSP.writeFile(agentsPath, "\uFEFF# Pi Global\r\n- Always verify.\r\n", "utf8");
+      const bridge = await loadMcpBridge({ globalInstructionsFile: agentsPath });
+      const hook = bridge.handlers.get("before_agent_start")!;
+
+      const plainResult = await hook({ systemPrompt: "base" }, { ui: { notify: assert.fail } });
+      assert.include(
+        plainResult!.systemPrompt,
+        `<global_instructions path="${agentsPath}">\n# Pi Global\n- Always verify.\n</global_instructions>`,
+      );
+
+      const sections: Record<string, string> = {};
+      await hook(
+        { systemPrompt: "base", systemPromptOptions: { sections } },
+        { ui: { notify: assert.fail } },
+      );
+      assert.include(
+        sections.t3_code_orchestration,
+        `<global_instructions path="${agentsPath}">\n# Pi Global\n- Always verify.\n</global_instructions>`,
+      );
+    } finally {
+      await NodeFSP.rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Pi image media types", () => {

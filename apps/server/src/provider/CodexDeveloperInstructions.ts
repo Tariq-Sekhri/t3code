@@ -1,6 +1,9 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildGlobalInstructionsChunks,
+  buildRuntimeInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -55,8 +58,23 @@ export function buildCodexAdditionalContext(
     ),
     t3_code_runtime: {
       kind: "application",
-      value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
+      value: buildRuntimeInstructions({ harness: "Codex", ...runtime, globalInstructions: false }),
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
+}
+
+/** Sends global user instructions in separate chunked entries to respect Codex's 4,000-byte per-entry cap. */
+export function buildCodexGlobalInstructionsContext(
+  filePath?: string,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> | undefined {
+  const chunks = buildGlobalInstructionsChunks(CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES, filePath);
+  if (chunks.length === 0) return undefined;
+  const padWidth = Math.max(2, String(chunks.length).length);
+  return Object.fromEntries(
+    chunks.map((chunk, index) => [
+      `t3_code_user_instructions_${String(index + 1).padStart(padWidth, "0")}`,
+      { kind: "application" as const, value: chunk },
+    ]),
+  );
 }
