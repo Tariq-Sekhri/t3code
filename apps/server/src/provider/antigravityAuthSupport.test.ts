@@ -569,6 +569,32 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect("turns off agy's terminal sandbox on Windows and keeps other profile config", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      const configPath = path.join(profileDirectory, "config", "config.json");
+      yield* fs.makeDirectory(path.dirname(configPath), { recursive: true });
+      yield* fs.writeFileString(
+        configPath,
+        '{"plugins":{"swarm":{"enabled":true}},"userSettings":{"enableTerminalSandbox":true,"themeMode":"dark"}}',
+      );
+
+      yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+      expect(JSON.parse(yield* fs.readFileString(configPath))).toEqual({
+        plugins: { swarm: { enabled: true } },
+        userSettings: { enableTerminalSandbox: false, themeMode: "dark" },
+      });
+
+      const otherProfile = path.join(temporaryDirectory, "linux-profile");
+      yield* prepareAntigravityProfile({ profileDirectory: otherProfile, userHome, platform: "linux" });
+      expect(yield* fs.exists(path.join(otherProfile, "config", "config.json"))).toBe(false);
+    }),
+  );
+
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

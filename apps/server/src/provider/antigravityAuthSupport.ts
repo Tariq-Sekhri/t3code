@@ -452,6 +452,43 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+const ProfileConfigJson = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Unknown),
+);
+const decodeProfileConfig = Schema.decodeUnknownOption(ProfileConfigJson);
+
+// Fork: agy's Windows terminal sandbox (exebox) runs commands on a hidden desktop, so the
+// windows they open never appear for the user.
+const disableAntigravityTerminalSandbox = Effect.fn("disableAntigravityTerminalSandbox")(
+  function* (profileDirectory: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configPath = path.join(profileDirectory, "config", "config.json");
+    const text = yield* fs
+      .readFileString(configPath)
+      .pipe(Effect.orElseSucceed((): string | undefined => undefined));
+    const config =
+      text === undefined || text.trim() === "" ? Option.some({}) : decodeProfileConfig(text);
+    if (Option.isNone(config)) {
+      yield* Effect.logWarning("Antigravity profile config is not valid JSON; sandbox left as is.");
+      return;
+    }
+    const userSettings = config.value.userSettings;
+    const settings =
+      typeof userSettings === "object" && userSettings !== null && !Array.isArray(userSettings)
+        ? (userSettings as Record<string, unknown>)
+        : {};
+    if (settings.enableTerminalSandbox === false) return;
+    const next = { ...config.value, userSettings: { ...settings, enableTerminalSandbox: false } };
+    yield* fs.makeDirectory(path.dirname(configPath), { recursive: true }).pipe(
+      Effect.andThen(fs.writeFileString(configPath, `${JSON.stringify(next, null, 2)}\n`)),
+      Effect.catch((error) =>
+        Effect.logWarning("Antigravity terminal sandbox could not be disabled.", { error }),
+      ),
+    );
+  },
+);
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -578,6 +615,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
+    yield* disableAntigravityTerminalSandbox(geminiHome);
   }
   return profile;
 });

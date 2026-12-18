@@ -43,6 +43,9 @@ Every upstream merge must keep these working. If upstream changes make one impos
 
 - Code: `GLOBAL_INSTRUCTIONS_FILE_ENV`, `buildRuntimeInstructions`, and `buildGlobalInstructionsChunks` in `packages/provider-core/src/server/runtimeInstructions.ts`, `buildCodexGlobalInstructionsContext` in `apps/server/src/provider/CodexDeveloperInstructions.ts`, wired in `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-pi/src/server/mcpExtensionSource.ts` (and `mcpBridge.testkit.ts`), and enabled in `apps/desktop/src/backend/DesktopBackendConfiguration.ts`; tested in `runtimeInstructions.test.ts`, `CodexDeveloperInstructions.test.ts`, `mcpExtensionSource.test.ts`, and `DesktopBackendConfiguration.test.ts`.
 
+12. **Antigravity runs commands on the real Windows desktop**: on every launch T3 sets `userSettings.enableTerminalSandbox: false` in the Antigravity profile's `config/config.json`, keeping its other keys. agy's sandbox (exebox) runs shell commands on a hidden desktop, so apps and emulators an agent started never appeared. Commands still kill their child processes when they end, so `~/.gemini/GEMINI.md` (copied into the profile) tells Antigravity agents to start GUI apps, emulators and dev servers with `Invoke-CimMethod Win32_Process Create`.
+   - Code: `disableAntigravityTerminalSandbox` in `apps/server/src/provider/antigravityAuthSupport.ts`; tested in `antigravityAuthSupport.test.ts`.
+
 ## Upstream maintenance
 
 Tariq wants to drop the fork eventually: when upstream ships a way to get a customization's behavior, adopt upstream's version and retire the customization rather than keeping fork code.
