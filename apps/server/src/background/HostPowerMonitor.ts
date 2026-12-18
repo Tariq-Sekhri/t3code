@@ -17,7 +17,7 @@ export class HostPowerMonitor extends Context.Service<
   HostPowerMonitor,
   {
     readonly snapshot: Effect.Effect<HostPowerSnapshot>;
-    readonly report: (snapshot: HostPowerSnapshot) => Effect.Effect<void>;
+    readonly report: (snapshot: HostPowerSnapshot, sequence?: number) => Effect.Effect<void>;
     readonly refresh?: Effect.Effect<HostPowerSnapshot>;
     readonly streamChanges: Stream.Stream<HostPowerSnapshot>;
   }
@@ -55,29 +55,43 @@ function samePowerState(left: HostPowerSnapshot, right: HostPowerSnapshot): bool
 export const make = Effect.fn("background.hostPower.make")(function* (
   initialSnapshot?: HostPowerSnapshot,
   requestRefresh?: Effect.Effect<boolean>,
+  initialSequence?: number,
 ) {
   const initial = initialSnapshot ?? makeUnknownSnapshot("unknown", yield* DateTime.now);
-  const latestRef = yield* Ref.make(initial);
+  const latestRef = yield* Ref.make({ power: initial, sequence: initialSequence });
   const changes = yield* PubSub.sliding<HostPowerSnapshot>(1);
   const refreshWaiters = new Set<Deferred.Deferred<HostPowerSnapshot>>();
 
-  const report: HostPowerMonitor["Service"]["report"] = (snapshot) =>
+  const report: HostPowerMonitor["Service"]["report"] = (snapshot, sequence) =>
     Ref.modify(latestRef, (current) => {
-      if (DateTime.isLessThan(snapshot.updatedAt, current.updatedAt)) {
-        return [
-          Option.none<{
-            readonly semanticChanged: boolean;
-            readonly snapshot: HostPowerSnapshot;
-          }>(),
-          current,
-        ] as const;
+      const rejected = [
+        Option.none<{
+          readonly semanticChanged: boolean;
+          readonly snapshot: HostPowerSnapshot;
+        }>(),
+        current,
+      ] as const;
+      if (sequence === undefined) {
+        if (DateTime.isLessThan(snapshot.updatedAt, current.power.updatedAt)) {
+          return rejected;
+        }
+      } else if (current.sequence !== undefined) {
+        // Desktop samples are ordered independently of wall time. The receiver
+        // reuses the last sequence and timestamp when it marks a sample stale.
+        if (
+          sequence < current.sequence ||
+          (sequence === current.sequence &&
+            (!snapshot.stale || !DateTime.Equivalence(snapshot.updatedAt, current.power.updatedAt)))
+        ) {
+          return rejected;
+        }
       }
       return [
         Option.some({
-          semanticChanged: !samePowerState(current, snapshot),
+          semanticChanged: !samePowerState(current.power, snapshot),
           snapshot,
         }),
-        snapshot,
+        { power: snapshot, sequence: sequence ?? current.sequence },
       ] as const;
     }).pipe(
       Effect.flatMap(
@@ -99,7 +113,7 @@ export const make = Effect.fn("background.hostPower.make")(function* (
     );
 
   const refresh: NonNullable<HostPowerMonitor["Service"]["refresh"]> = Effect.gen(function* () {
-    const current = yield* Ref.get(latestRef);
+    const current = (yield* Ref.get(latestRef)).power;
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     if (current.locked === "true" || current.suspended) {
       return current;
@@ -118,10 +132,10 @@ export const make = Effect.fn("background.hostPower.make")(function* (
     return yield* Effect.gen(function* () {
       const requested = yield* requestRefresh.pipe(Effect.orElseSucceed(() => false));
       if (!requested) {
-        return yield* Ref.get(latestRef);
+        return (yield* Ref.get(latestRef)).power;
       }
       const awaited = yield* Deferred.await(waiter).pipe(Effect.timeoutOption("500 millis"));
-      return Option.isSome(awaited) ? awaited.value : yield* Ref.get(latestRef);
+      return Option.isSome(awaited) ? awaited.value : (yield* Ref.get(latestRef)).power;
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
@@ -132,7 +146,7 @@ export const make = Effect.fn("background.hostPower.make")(function* (
   });
 
   return HostPowerMonitor.of({
-    snapshot: Ref.get(latestRef),
+    snapshot: Ref.get(latestRef).pipe(Effect.map(({ power }) => power)),
     report,
     refresh,
     streamChanges: Stream.fromPubSub(changes),
@@ -150,11 +164,10 @@ export const layer = Layer.effect(
     );
     const monitor = yield* Option.match(initial, {
       onNone: () => make(undefined, requestRefresh),
-      onSome: (snapshot) => make(snapshot.power, requestRefresh),
+      onSome: (snapshot) => make(snapshot.power, requestRefresh, snapshot.sequence),
     });
     yield* desktopSubscription.changes.pipe(
-      Stream.map((snapshot) => snapshot.power),
-      Stream.runForEach(monitor.report),
+      Stream.runForEach(({ power, sequence }) => monitor.report(power, sequence)),
       Effect.forkScoped,
     );
     return monitor;
