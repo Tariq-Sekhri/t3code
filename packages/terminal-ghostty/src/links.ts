@@ -79,10 +79,12 @@ const ROOT = /^(?:[A-Za-z]:|\.{1,2}|~)?[\\/]/u;
 
 // A label can touch the path ("tool:C:/a.c:1"). Don't consume the drive or a URL scheme.
 const LABEL = /^(?:(?![A-Za-z]:[\\/])[\w.-]+:(?!\/\/) ?)+/u;
+// Multiplexed logs prefix each row with `<stream> | `; exclude bare numeric line gutters.
+const PIPE_PREFIX = /^(?:\d+:\d+:\d+ )?(?!\d+ )[\w.-]+ +\| /u;
 const ROW_PREFIX =
   /^(?:\d+:\d+:\d+ |SUMMARY: \S+: \S+ |\[[\w.-]+\] |(?:ERROR|WARNING|Found \d+ errors?) in |\s*\d+  |> |[\s│]*on |In |\s+)/u;
 const LOCATION_PREFIX =
-  /^(?:In file included from |\s+from | *(?:--+>|┌─+) | *❯ (?:[^\s/]+ (?=\S+\/))?)/u;
+  /^(?:In file included from |\s+from | *(?:--+>|[┌└]─+) | *❯ (?:[^\s/]+ (?=\S+\/))?)/u;
 const FIELD = /[,:] file |\) at |\b(?:[Ee]rror|[Ww]arning) at |, starting at: |', | panicked at /gu;
 
 function diagnosticStart(before: string, after: string) {
@@ -610,6 +612,7 @@ function collectMatches(
   candidates: Iterable<LinkCandidate>,
   existing: TerminalLinkMatch[],
   continues = false,
+  rowStart = 0,
 ): TerminalLinkMatch[] {
   const matches: TerminalLinkMatch[] = [];
   // `existing` may overlap itself, so it is merged. Accepted matches never overlap, so sorted by
@@ -678,7 +681,7 @@ function collectMatches(
         ? NAME_BEFORE_TEXT_PATTERN.exec(text)?.[0]
         : undefined;
     const afterPath = line.slice(start + trimmed.length);
-    const before = line.slice(0, start);
+    const before = line.slice(rowStart, start);
     const position =
       kind === "path" && !/:\d+(?:-\d+)?$/u.test(trimmed)
         ? quotedPath !== undefined
@@ -774,12 +777,12 @@ function* spacedFolderCandidates(line: string, separatedLine: string, folder: st
   }
 }
 
-// In "build my dir/a.ts:3", the first word might be a build label. Try the
-// spaced folder before falling back to "dir/a.ts:3". Bound the extra metadata
-// lookups even if a process prints a whole sentence before the path.
-function addSpacedAlternatives(match: TerminalLinkMatch, name: string) {
-  if ((match.inner?.length ?? 1) !== 1 || ROOT.test(match.text)) return;
-  const from = (offset: number, inner?: TerminalLinkMatch): TerminalLinkMatch => ({
+function matchFrom(
+  match: TerminalLinkMatch,
+  offset: number,
+  inner: TerminalLinkMatch[] = [],
+): TerminalLinkMatch {
+  return {
     kind: match.kind,
     start: match.start + offset,
     end: match.end,
@@ -787,19 +790,51 @@ function addSpacedAlternatives(match: TerminalLinkMatch, name: string) {
     ...(match.fallback
       ? { fallback: { ...match.fallback, text: match.fallback.text.slice(offset) } }
       : {}),
-    ...(inner ? { inner: [inner] } : {}),
-  });
+    ...(inner.length > 0 ? { inner } : {}),
+  };
+}
+
+// In "build my dir/a.ts:3", the first word might be a build label. Try the
+// spaced folder before falling back to "dir/a.ts:3". Bound the extra metadata
+// lookups even if a process prints a whole sentence before the path.
+function addSpacedAlternatives(match: TerminalLinkMatch, name: string) {
+  if ((match.inner?.length ?? 1) !== 1 || ROOT.test(match.text)) return;
   // A name no ordinary matcher links, as `file.lua:3`, still stands in for `my file.lua:3`.
-  let tail = match.inner?.[0] ?? from(name.lastIndexOf(" ") + 1);
+  let tail = match.inner?.[0] ?? matchFrom(match, name.lastIndexOf(" ") + 1);
   if (tail.end !== match.end || ROOT.test(tail.text)) return;
   for (let count = 0; count < 2; count++) {
     const end = tail.start - match.start - 1;
     if (match.text.charAt(end) !== " ") break;
     const offset = match.text.lastIndexOf(" ", end - 1) + 1;
     if (!offset || !/^[\p{L}\p{N}._][^\s]*$/u.test(match.text.slice(offset, end))) break;
-    tail = from(offset, tail);
+    tail = matchFrom(match, offset, [tail]);
   }
   match.inner = [tail];
+}
+
+// Leading parentheses hold either a note or part of a folder's name, so the path after them is
+// one more alternative. Only the first group is read, so a row of them adds a single lookup.
+function addPathAfterNote(match: TerminalLinkMatch, name: string) {
+  const note = /^\([^()]*\) (?=\S)/u.exec(name)?.[0].length;
+  if (!note || !name.includes(" ", note)) return;
+  const start = match.start + note;
+  // Alternatives nest from longest to shortest; one may start inside the parentheses.
+  let parent = match;
+  let next = parent.inner?.[0];
+  while (next && next.start < start && next.end === match.end) {
+    parent = next;
+    next = parent.inner?.[0];
+  }
+  if (next?.start === start && next.end === match.end) return;
+  const inner = parent.inner ?? [];
+  parent.inner = [
+    ...inner.filter((path) => path.start < start),
+    matchFrom(
+      match,
+      note,
+      inner.filter((path) => path.start >= start),
+    ),
+  ];
 }
 
 // `continues` says the line goes on past the text given, as a wrapped row cut off by the viewport
@@ -909,8 +944,16 @@ function extractUnframedLinks(
       : [];
   // Bound speculative parsing on wrapped output. Ordinary paths and URLs have no such limit.
   const scanDiagnostics = line.length <= 4096;
-  const firstLocation = scanDiagnostics ? LOCATION.exec(line) : null;
-  const diagnostic = scanDiagnostics ? diagnosticPath(line, continues, firstLocation) : undefined;
+  const diagnosticOffset = scanDiagnostics ? (PIPE_PREFIX.exec(line)?.[0].length ?? 0) : 0;
+  const diagnosticRow = line.slice(diagnosticOffset);
+  const firstLocation = scanDiagnostics ? LOCATION.exec(diagnosticRow) : null;
+  const rowDiagnostic = scanDiagnostics
+    ? diagnosticPath(diagnosticRow, continues, firstLocation)
+    : undefined;
+  const diagnostic = rowDiagnostic && {
+    ...rowDiagnostic,
+    index: diagnosticOffset + rowDiagnostic.index,
+  };
   const spaced =
     diagnostic?.name.includes(" ") &&
     !folderPaths.some(
@@ -924,15 +967,23 @@ function extractUnframedLinks(
     match.start === spaced?.index ||
     (line.charAt(match.start - 1) === "[" && match.text.includes(" ")) ||
     QUOTED_PROSE_PATTERN.test(match.text);
-  const delimitedMatches = collectMatches(line, "path", spaced ? [...quoted, spaced] : quoted, [
-    ...promptMatches,
-    ...urlMatches,
-  ]).filter((match) => !mayIncludeProse(match) || isPath(match));
+  const delimitedMatches = collectMatches(
+    line,
+    "path",
+    spaced ? [...quoted, spaced] : quoted,
+    [...promptMatches, ...urlMatches],
+    false,
+    diagnosticOffset,
+  ).filter((match) => !mayIncludeProse(match) || isPath(match));
   const candidates: LinkCandidate[] = [...folderPaths];
   if (diagnostic && !spaced) candidates.push(diagnostic);
   for (const match of separatedLine.matchAll(FILE_PATH_PATTERN)) {
     // The first location needs diagnostic context. Later references can be just `name.ext:line: `.
-    if (match.groups?.reference && (!firstLocation || match.index <= firstLocation.index)) continue;
+    if (
+      match.groups?.reference &&
+      (!firstLocation || match.index <= diagnosticOffset + firstLocation.index)
+    )
+      continue;
     candidates.push(match);
   }
   const bareMatches = collectMatches(
@@ -941,6 +992,7 @@ function extractUnframedLinks(
     candidates,
     [...promptMatches, ...urlMatches],
     continues,
+    diagnosticOffset,
   );
   const indexedDelimited = delimitedMatches
     .map((match, order) => ({ match, order, start: match.start, end: match.end }))
@@ -963,7 +1015,10 @@ function extractUnframedLinks(
   }
   if (spaced) {
     const match = delimitedMatches.find((candidate) => candidate.start === spaced.index);
-    if (match) addSpacedAlternatives(match, spaced.name);
+    if (match) {
+      addSpacedAlternatives(match, spaced.name);
+      addPathAfterNote(match, spaced.name);
+    }
   }
   return [...promptMatches, ...urlMatches, ...delimitedMatches, ...unquotedMatches]
     .filter(
