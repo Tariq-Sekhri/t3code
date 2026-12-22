@@ -1,5 +1,5 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
-import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
+import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
 import {
   buildGlobalInstructionsChunks,
   buildRuntimeInstructions,
@@ -46,7 +46,7 @@ export interface CodexRuntimeInfo {
 export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | T3CodeToolAvailability = true,
-): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+): Record<string, V2AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
   const tools = toolInstructions(availability);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
@@ -71,7 +71,7 @@ export function buildCodexAdditionalContext(
 /** Sends global user instructions in separate chunked entries to respect Codex's 4,000-byte per-entry cap. */
 export function buildCodexGlobalInstructionsContext(
   filePath?: string,
-): Record<string, V2TurnStartParams__AdditionalContextEntry> | undefined {
+): Record<string, V2AdditionalContextEntry> | undefined {
   const chunks = buildGlobalInstructionsChunks(CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES, filePath);
   if (chunks.length === 0) return undefined;
   const padWidth = Math.max(2, String(chunks.length).length);
