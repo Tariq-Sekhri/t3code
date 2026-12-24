@@ -1,4 +1,4 @@
-import type { BackgroundPolicySnapshot, HostPowerSnapshot } from "@t3tools/contracts";
+import type { BackgroundPolicySnapshot, HostPowerSnapshot } from "@t3tools/contracts/background";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";

@@ -1,15 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
+import type {
+  BackgroundPolicySnapshot,
+  ClientActivityLease,
+  HostPowerSnapshot,
+} from "@t3tools/contracts/background";
 import {
   AuthSessionId,
-  type BackgroundPolicySnapshot,
-  type ClientActivityLease,
   EnvironmentId,
-  type HostPowerSnapshot,
   ProjectId,
-  ProviderInstanceId,
   RpcClientId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
