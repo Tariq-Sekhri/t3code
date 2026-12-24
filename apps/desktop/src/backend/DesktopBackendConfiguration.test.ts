@@ -252,6 +252,7 @@ describe("DesktopBackendConfiguration", () => {
           first.env.T3CODE_GLOBAL_INSTRUCTIONS_FILE,
           environment.path.join(environment.baseDir, "AGENTS.md"),
         );
+        assert.equal(first.env.T3CODE_CLAUDE_OMIT_DEFAULT_PROMPT, "true");
         assert.isUndefined(first.env.T3CODE_PORT);
         assert.isUndefined(first.env.T3CODE_MODE);
         assert.isUndefined(first.env.T3CODE_DESKTOP_LAN_HOST);

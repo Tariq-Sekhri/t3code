@@ -339,6 +339,7 @@ import {
   resolveClaudeModeAvailability,
   type ClaudeBypassAvailability,
 } from "./ClaudeModeAvailability.ts";
+import { claudeSystemPrompt } from "./ClaudeSystemPrompt.ts";
 
 export {
   CLAUDE_DEFAULT_INSTANCE_ID,
@@ -3083,10 +3084,8 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-    systemPrompt: {
-      type: "preset" as const,
-      preset: "claude_code" as const,
-      append: [
+    systemPrompt: claudeSystemPrompt(
+      [
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
@@ -3106,7 +3105,7 @@ export function makeClaudeQueryOptions(input: {
                 : "")),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
-    },
+    ),
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
       ? {
           hooks: {

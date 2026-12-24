@@ -46,6 +46,9 @@ Every upstream merge must keep these working. If upstream changes make one impos
 12. **Antigravity runs commands on the real Windows desktop**: on every launch T3 sets `userSettings.enableTerminalSandbox: false` in the Antigravity profile's `config/config.json`, keeping its other keys. agy's sandbox (exebox) runs shell commands on a hidden desktop, so apps and emulators an agent started never appeared. Commands still kill their child processes when they end, so `~/.gemini/GEMINI.md` (copied into the profile) tells Antigravity agents to start GUI apps, emulators and dev servers with `Invoke-CimMethod Win32_Process Create`.
    - Code: `disableAntigravityTerminalSandbox` in `apps/server/src/provider/antigravityAuthSupport.ts`; tested in `antigravityAuthSupport.test.ts`.
 
+13. **Claude runs without Anthropic's built-in prompt**: Claude Code's own system prompt (the SDK's `claude_code` preset text) is left out; Claude gets only T3's instructions, including `~/.t3/AGENTS.md`. `CLAUDE.md` files still load, and Claude Code itself still adds a one-line identity, environment details and notes for some tools (web search, artifacts, Claude in Chrome). Its auto-memory instructions are part of what is left out. To restore the built-in prompt, set the Windows user environment variable `T3CODE_CLAUDE_OMIT_DEFAULT_PROMPT=false` and restart T3 Code. Off by default in the server so upstream tests keep the preset; the desktop backend env turns it on.
+   - Code: `claudeSystemPrompt` in `apps/server/src/orchestration-v2/Adapters/ClaudeSystemPrompt.ts` (tested beside it), used in `makeClaudeQueryOptions` in `ClaudeAdapter.ts`; flag set in `apps/desktop/src/backend/DesktopBackendConfiguration.ts`.
+
 ## Upstream maintenance
 
 Tariq wants to drop the fork eventually: when upstream ships a way to get a customization's behavior, adopt upstream's version and retire the customization rather than keeping fork code.

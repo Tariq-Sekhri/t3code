@@ -593,6 +593,8 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         T3CODE_SMART_MOBILE_NOTIFICATIONS: "true",
         // Fork: append global user instructions (~/.t3/AGENTS.md) to every agent prompt.
         T3CODE_GLOBAL_INSTRUCTIONS_FILE: environment.path.join(environment.baseDir, "AGENTS.md"),
+        // Fork: leave out Claude Code's built-in system prompt; set to "false" in Windows to restore it.
+        T3CODE_CLAUDE_OMIT_DEFAULT_PROMPT: hostEnv.T3CODE_CLAUDE_OMIT_DEFAULT_PROMPT ?? "true",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
