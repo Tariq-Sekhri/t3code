@@ -108,6 +108,8 @@ export const ServerProviderModel = Schema.Struct({
   isLegacy: Schema.optional(Schema.Boolean),
   // The provider lists this model at no cost.
   isFree: Schema.optional(Schema.Boolean),
+  /** What the provider wants users to know before they pick this model, in plain text. */
+  notice: Schema.optional(TrimmedNonEmptyString),
   // False when the provider can run this model in sessions but not for
   // application text generation. Absent means supported.
   supportsTextGeneration: Schema.optional(Schema.Boolean),
