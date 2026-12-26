@@ -54,6 +54,7 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
+import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
@@ -103,8 +104,13 @@ function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
   });
 }
 
-/** Windows login launches pass this so the app starts in the tray. */
-export const START_HIDDEN_ARG = "--t3-start-hidden";
+/** Windows login launches pass this; the app stays in the tray when the tray is on. */
+const START_HIDDEN_ARG = "--t3-start-hidden";
+
+/** Fork: the installed Windows app starts at sign-in. */
+export const startWithWindows = Effect.sync(() => {
+  Electron.app.setLoginItemSettings({ openAtLogin: true, args: [START_HIDDEN_ARG] });
+}).pipe(Effect.withSpan("desktop.window.startWithWindows"));
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
@@ -524,6 +530,7 @@ export const make = Effect.gen(function* () {
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
+  const runSync = Effect.runSyncWith(context);
   const mainWindowMutex = yield* Semaphore.make(1);
   const pendingMainReveals = new WeakMap<Electron.BrowserWindow, Effect.Effect<void>>();
   const revealMain = Effect.fn("desktop.window.revealMain")((window: Electron.BrowserWindow) =>
@@ -1119,20 +1126,40 @@ export const make = Effect.gen(function* () {
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", scheduleBoundsPersist);
-    // Hiding on close would block Windows sign-out and shutdown.
-    window.on("session-end", () => {
-      Effect.runSyncWith(context)(Ref.set(desktopState.quitting, true));
+    const shouldHideOnClose = Effect.gen(function* () {
+      if (yield* Ref.get(desktopState.quitting)) return false;
+      return yield* Ref.get(desktopState.closeToTray);
     });
+    let sessionEnding = false;
+    // A session-end query can be canceled; bypass the tray only once logoff is final.
+    window.on("session-end", () => {
+      sessionEnding = true;
+    });
+    let trayHostCheck: "none" | "pending" | "missing" = "none";
     window.on("close", (event) => {
-      // Windows keeps running in the tray; the tray menu's Quit is the way out.
-      if (
-        environment.platform === "win32" &&
-        !Effect.runSyncWith(context)(Ref.get(desktopState.quitting))
-      ) {
-        event.preventDefault();
-        window.hide();
-      }
       runFork(flushBoundsPersist);
+      if (sessionEnding || trayHostCheck === "missing" || !runSync(shouldHideOnClose)) return;
+      event.preventDefault();
+      if (environment.platform !== "linux") {
+        window.hide();
+        return;
+      }
+      if (trayHostCheck === "pending") return;
+      trayHostCheck = "pending";
+      runFork(
+        Effect.gen(function* () {
+          const canHide = yield* linuxTrayHostAvailable;
+          if (window.isDestroyed()) return;
+          if (canHide && (yield* shouldHideOnClose)) {
+            trayHostCheck = "none";
+            window.hide();
+            return;
+          }
+          // Hidden without an icon, the app would run with no way to see or stop it.
+          trayHostCheck = "missing";
+          window.close();
+        }),
+      );
     });
     // While a pop-out holds throttling off, this page reads as visible even when minimized or hidden.
     const sendHiddenState = () => {
@@ -1321,11 +1348,9 @@ export const make = Effect.gen(function* () {
     pendingMainReveals.set(window, revealWhenReady);
     bindFirstRevealTrigger(revealSubscribers, () => {
       rendererReady = true;
-      if (startHidden) {
-        startHidden = false;
-        void runPromise(dismissConnectingSplash);
-        return;
-      }
+      const stayInTray = startHidden && runSync(Ref.get(desktopState.closeToTray));
+      startHidden = false;
+      if (stayInTray) return;
       void runPromise(revealWhenReady);
     });
 

@@ -17,12 +17,9 @@ Every upstream merge must keep these working. If upstream changes make one impos
    - No project: `{thread} - {app}`. No open thread: `{app}`.
    - The screen reader setting still prefixes the thread status: `{status}: {thread} - {project} - {app}`.
    - Code: `resolveWindowTitle` in `apps/web/src/branding.logic.ts`, tested in `apps/web/src/branding.logic.test.ts`.
-2. **Close to tray**, like a time tracker: the window's X hides the window and everything keeps running. A tray icon reopens it on click; its right-click menu has Open and Quit, and Quit is the real exit.
-   - Code: close handler in `apps/desktop/src/window/DesktopWindow.ts`, tray in `apps/desktop/src/window/DesktopTray.ts`, registered after app ready in `apps/desktop/src/app/DesktopApp.ts`.
-   - Load the tray icon from the bundled Windows ICO, matching the window; Windows executable file-icon lookup can return a generic icon.
-   - Every real quit path (tray Quit, Ctrl+Q, updater, relaunch, Windows sign-out/shutdown) must still exit; only a plain window close hides.
-   - The tray icon is always shown on the taskbar, not in the overflow: the packaged app sets `IsPromoted=1` on its own `HKCU\Control Panel\NotifyIconSettings` entry each launch.
-   - The packaged app starts with Windows, hidden in the tray: it registers itself as a login item with `--t3-start-hidden` (`START_HIDDEN_ARG` in `DesktopWindow.ts`), and that launch creates the window without showing it or the splash. Opening it from the tray, the shortcut, or a deep link shows it normally.
+2. **Start with Windows**: the packaged app registers itself as a login item on every launch, with `--t3-start-hidden`. When upstream's "keep running in tray" setting (Settings → Labs, off by default) is on, that launch stays in the tray without showing the window or splash; when it is off, the window opens normally.
+   - Close to tray itself is upstream's feature. Tariq retired the fork's own tray, including its taskbar pinning, on 2026-12-25; do not bring it back.
+   - Code: `startWithWindows` and `startHidden` in `apps/desktop/src/window/DesktopWindow.ts`, called from `apps/desktop/src/app/DesktopApp.ts`.
 3. **New projects start in `Desktop\coding`**: when the server uses the default T3 home (`~/.t3`) on Windows, new named projects are created in `~/Desktop/coding` instead of `~/.t3/projects`. Other T3 homes (dev worktrees, tests) keep `<home>/projects`.
    - Code: `namedProjectsRootFor` in `apps/server/src/project/ManagedProjectFolders.ts`, tested in `ManagedProjectFolders.test.ts`.
 4. **Queued messages follow a provider switch**: when the user sends a message on another provider after messages were queued (for example GPT hit its usage limit and he switched to Claude), the remaining queue runs on the new provider instead of switching back or waiting for the old provider's reset. Upstream deliberately holds the limited provider's queue; this fork does not.
